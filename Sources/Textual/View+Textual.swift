@@ -172,9 +172,15 @@ extension TextualNamespace where Base: View {
   /// StructuredText(markdown: visibleMarkdown)
   ///   .textual.textStreaming(isStillStreaming)
   /// ```
+  ///
+  /// This modifier never changes a surrounding scroll view's position. Apps can observe their own
+  /// streamed content and implement a follow-latest policy, including suspending it when the user
+  /// scrolls away.
   @inlinable
   public func textStreaming(_ isStreaming: Bool) -> some View {
-    base.environment(\.textStreamingEnabled, isStreaming)
+    base
+      .environment(\.textStreamingEnabled, isStreaming)
+      .environment(\.textStreamingSessionActive, isStreaming)
   }
 
   /// Configures the reveal animation used while ``textStreaming(_:)`` is active.

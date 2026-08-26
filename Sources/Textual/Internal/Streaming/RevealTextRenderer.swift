@@ -32,6 +32,7 @@ struct RevealTextRenderer: TextRenderer, Animatable {
   var revealedGlyphCount: Double
 
   let configuration: RevealAnimation
+  var settledGlyphCount = 0
 
   var animatableData: Double {
     get { revealedGlyphCount }
@@ -46,7 +47,13 @@ struct RevealTextRenderer: TextRenderer, Animatable {
         for slice in run {
           defer { glyphIndex += 1 }
 
-          let clusterStart = Double((glyphIndex / configuration.clusterSize) * configuration.clusterSize)
+          if glyphIndex < settledGlyphCount {
+            context.draw(slice)
+            continue
+          }
+
+          let clusterSize = max(1, configuration.clusterSize)
+          let clusterStart = Double((glyphIndex / clusterSize) * clusterSize)
           let progress = Self.progress(
             clusterStart: clusterStart,
             revealedGlyphCount: revealedGlyphCount,
@@ -67,7 +74,7 @@ struct RevealTextRenderer: TextRenderer, Animatable {
           // No translation/slide anywhere either — pure opacity + blur reads best.
           var sliceContext = context
           sliceContext.opacity = progress
-          sliceContext.addFilter(.blur(radius: configuration.blurRadius * (1 - progress)))
+          sliceContext.addFilter(.blur(radius: max(0, configuration.blurRadius) * (1 - progress)))
           sliceContext.draw(slice)
         }
       }
@@ -103,7 +110,8 @@ private func clamp(_ x: Double, to range: ClosedRange<Double>) -> Double {
       "The quick brown fox jumps over the lazy dog, revealing itself one small cluster of glyphs at a time."
     )
     .font(.title3)
-    .textRenderer(RevealTextRenderer(revealedGlyphCount: revealedGlyphCount, configuration: .default))
+    .textRenderer(
+      RevealTextRenderer(revealedGlyphCount: revealedGlyphCount, configuration: .default))
 
     Slider(value: $revealedGlyphCount, in: 0...110)
   }

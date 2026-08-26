@@ -118,6 +118,34 @@ struct RevealStateTests {
     #expect(state.isCaughtUp)
   }
 
+  @Test func remainingDurationEndsAtCurrentCeiling() {
+    var configuration = RevealAnimation.default
+    configuration.glyphsPerSecond = 10
+    configuration.maxBacklogDuration = 100
+    configuration.fadeWindow = 0
+    var state = RevealState()
+    let start = Date()
+
+    state.apply(.append(newCount: 30), configuration: configuration, now: start)
+
+    #expect(state.remainingDuration(at: start) == 3)
+    #expect(state.remainingDuration(at: start.addingTimeInterval(1)) == 2)
+    #expect(state.remainingDuration(at: start.addingTimeInterval(3)) == 0)
+  }
+
+  @Test func zeroDurationFastFinishCompletesImmediately() {
+    var configuration = RevealAnimation.default
+    configuration.streamEndCatchUpDuration = 0
+    var state = RevealState()
+    let now = Date()
+
+    state.apply(.append(newCount: 100), configuration: configuration, now: now)
+    state.fastFinish(configuration: configuration, now: now)
+
+    #expect(state.isCaughtUp)
+    #expect(state.currentGlyphCount(at: now) == Double(state.targetGlyphCount))
+  }
+
   // MARK: - revealCeiling (fadeWindow padding)
 
   @Test func revealCeilingPadsPastTargetByFadeWindow() {
@@ -153,33 +181,7 @@ struct RevealStateTests {
 
   // MARK: - Regression: no "blinking" when content grows
 
-  @Test func currentGlyphCountNeverDecreasesWhenMoreContentArrives() {
-    // The bug this guards against: an early glyph cluster that had already reached full opacity
-    // under a small target must not become "unreached" again once more content extends the
-    // target. Concretely: currentGlyphCount at a fixed instant must never decrease across a
-    // recheckpoint, regardless of how the target changes.
-    var configuration = RevealAnimation.default
-    configuration.glyphsPerSecond = 1_000  // reach the ceiling almost immediately
-    configuration.fadeWindow = 80
-    var state = RevealState()
-    let start = Date()
-
-    state.apply(.append(newCount: 1), configuration: configuration, now: start)
-    let caughtUpToOne = start.addingTimeInterval(0.1)
-    let beforeGrowth = state.currentGlyphCount(at: caughtUpToOne)
-    #expect(beforeGrowth >= 1)  // caught up to the short content's own length
-
-    // More content arrives, extending the target well past the fade window.
-    state.apply(.append(newCount: 6), configuration: configuration, now: caughtUpToOne)
-    let afterGrowth = state.currentGlyphCount(at: caughtUpToOne)
-
-    #expect(afterGrowth >= beforeGrowth)
-  }
-
-  @Test func earlyClusterProgressNeverRegressesWhenContentGrows() {
-    // End-to-end version of the same regression, through the actual renderer formula: the first
-    // glyph cluster (clusterStart 0) reaches full opacity while content is short, then more
-    // content arrives — its progress, recomputed from the new currentGlyphCount, must still be 1.
+  @Test func caughtUpWaveRestartsAtRealContentFrontier() {
     var configuration = RevealAnimation.default
     configuration.glyphsPerSecond = 1_000
     configuration.fadeWindow = 80
@@ -188,18 +190,30 @@ struct RevealStateTests {
 
     state.apply(.append(newCount: 1), configuration: configuration, now: start)
     let caughtUpToOne = start.addingTimeInterval(0.1)
-    let revealedBefore = state.currentGlyphCount(at: caughtUpToOne)
-    let progressBefore = RevealTextRenderer.progress(
-      clusterStart: 0, revealedGlyphCount: revealedBefore, fadeWindow: configuration.fadeWindow
-    )
-    #expect(progressBefore == 1)
+    #expect(state.currentGlyphCount(at: caughtUpToOne) == state.revealCeiling)
 
     state.apply(.append(newCount: 6), configuration: configuration, now: caughtUpToOne)
-    let revealedAfter = state.currentGlyphCount(at: caughtUpToOne)
-    let progressAfter = RevealTextRenderer.progress(
-      clusterStart: 0, revealedGlyphCount: revealedAfter, fadeWindow: configuration.fadeWindow
-    )
 
-    #expect(progressAfter == 1)
+    #expect(state.currentGlyphCount(at: caughtUpToOne) == 1)
+    #expect(state.settledGlyphCount == 1)
+  }
+
+  @Test func settledContentDoesNotPreRevealLaterAppends() {
+    var configuration = RevealAnimation.default
+    configuration.glyphsPerSecond = 1_000
+    configuration.fadeWindow = 80
+    var state = RevealState()
+    let start = Date()
+
+    state.apply(.append(newCount: 6), configuration: configuration, now: start)
+    state.complete()
+    #expect(state.settledGlyphCount == 6)
+    #expect(state.currentGlyphCount(at: start) == 6)
+
+    state.apply(.append(newCount: 12), configuration: configuration, now: start)
+
+    #expect(state.currentGlyphCount(at: start) == 6)
+    #expect(state.settledGlyphCount == 6)
+    #expect(!state.isCaughtUp)
   }
 }

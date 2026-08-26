@@ -4,6 +4,7 @@ extension StructuredText {
   struct BlockContent<Content: AttributedStringProtocol>: View {
     @Environment(\.textStreamingEnabled) private var textStreamingEnabled
     @Environment(\.revealAnimation) private var revealAnimation
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     private let parent: PresentationIntent.IntentType?
     private let content: Content
@@ -34,7 +35,8 @@ extension StructuredText {
             // mechanism from the glyph-level RevealTextRenderer — this is SwiftUI's standard
             // implicit geometry animation, scoped to just this block.
             .animation(
-              isActive ? revealAnimation.heightAnimation : nil,
+              isActive && revealAnimation.isEnabled && !accessibilityReduceMotion
+                ? revealAnimation.heightAnimation : nil,
               value: blockContent.characters.count
             )
         }

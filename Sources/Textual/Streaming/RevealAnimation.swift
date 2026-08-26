@@ -86,4 +86,7 @@ extension EnvironmentValues {
   /// streamed from a language model). `BlockContent` and the list views narrow this to `false`
   /// for every block/item except the last one, so only the actively-growing leaf ever animates.
   @usableFromInline @Entry var textStreamingEnabled: Bool = false
+
+  /// Whether the enclosing stream is active before block-level narrowing is applied.
+  @usableFromInline @Entry var textStreamingSessionActive: Bool = false
 }

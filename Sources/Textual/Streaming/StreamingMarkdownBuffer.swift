@@ -23,10 +23,10 @@ import Foundation
 /// ```
 ///
 /// Detection is a lightweight heuristic scan of the trailing, not-yet-confirmed portion of the
-/// source — not a full Markdown parser — so it won't catch every possible construct (escaped
-/// delimiters like `\*` aren't specially recognized, for example), but it handles the common
-/// streaming cases. A construct that never resolves (e.g. a stray `*` used for multiplication) is
-/// released after ``pendingTimeout`` so it isn't hidden forever.
+/// source — not a full Markdown parser — so it won't catch every possible construct, but it
+/// handles the common streaming cases. A construct that never resolves (e.g. a stray `*` used for
+/// multiplication) is released on the first subsequent ``append(_:)`` after ``pendingTimeout`` so
+/// it isn't hidden forever.
 public struct StreamingMarkdownBuffer: Sendable {
   private var source: String
   private var safeEndIndex: String.Index
@@ -117,11 +117,23 @@ public struct StreamingMarkdownBuffer: Sendable {
       return count
     }
 
+    func isEscaped(_ idx: String.Index) -> Bool {
+      var slashCount = 0
+      var cursor = idx
+      while cursor > text.base.startIndex {
+        let previous = text.base.index(before: cursor)
+        guard text.base[previous] == "\\" else { break }
+        slashCount += 1
+        cursor = previous
+      }
+      return !slashCount.isMultiple(of: 2)
+    }
+
     scan: while index < text.endIndex {
       let char = text[index]
 
       if codeFenceStart != nil {
-        if char == "`", isAtLineStart(index), text[index...].hasPrefix("```") {
+        if char == "`", !isEscaped(index), isAtLineStart(index), text[index...].hasPrefix("```") {
           codeFenceStart = nil
           index = text.index(index, offsetBy: 3)
         } else {
@@ -130,13 +142,13 @@ public struct StreamingMarkdownBuffer: Sendable {
         continue
       }
 
-      if char == "`", isAtLineStart(index), text[index...].hasPrefix("```") {
+      if char == "`", !isEscaped(index), isAtLineStart(index), text[index...].hasPrefix("```") {
         codeFenceStart = index
         index = text.index(index, offsetBy: 3)
         continue
       }
 
-      if char == "`" {
+      if char == "`", !isEscaped(index) {
         let length = runLength(of: "`", at: index)
         if codeSpanTickCount == 0 {
           codeSpanTickCount = length
@@ -150,17 +162,25 @@ public struct StreamingMarkdownBuffer: Sendable {
       }
 
       if codeSpanTickCount == 0 {
-        if char == "*" || char == "_" {
+        if char == "*" || char == "_", !isEscaped(index) {
           let length = runLength(of: char, at: index)
           let runEnd = text.index(index, offsetBy: length)
-          let precededByWhitespace = index == text.startIndex || text[text.index(before: index)].isWhitespace
+          let precededByWhitespace =
+            index == text.base.startIndex || text.base[text.base.index(before: index)].isWhitespace
           let followedByWhitespace = runEnd == text.endIndex || text[runEnd].isWhitespace
+          let precededByWord =
+            index > text.base.startIndex
+            && text.base[text.base.index(before: index)].isLetterOrNumber
+          let followedByWord = runEnd < text.endIndex && text[runEnd].isLetterOrNumber
 
           // A delimiter run flanked by whitespace on both sides (e.g. the "*" in "2 * 3") isn't
           // a valid emphasis/strong opener or closer per CommonMark's flanking rules — treat it
           // as plain text so legitimate uses (multiplication, etc.) aren't mistaken for pending
-          // formatting.
-          guard !(precededByWhitespace && followedByWhitespace) else {
+          // formatting. Underscores also cannot delimit emphasis within an alphanumeric word.
+          guard
+            !(precededByWhitespace && followedByWhitespace),
+            !(char == "_" && precededByWord && followedByWord)
+          else {
             index = runEnd
             continue
           }
@@ -185,12 +205,12 @@ public struct StreamingMarkdownBuffer: Sendable {
           continue
         }
 
-        if char == "[" {
+        if char == "[", !isEscaped(index) {
           if linkStart == nil { linkStart = index }
           index = text.index(after: index)
           continue
         }
-        if char == "!" {
+        if char == "!", !isEscaped(index) {
           let next = text.index(after: index)
           if next < text.endIndex, text[next] == "[" {
             if linkStart == nil { linkStart = index }
@@ -198,9 +218,13 @@ public struct StreamingMarkdownBuffer: Sendable {
             continue
           }
         }
-        if char == "]", linkStart != nil {
+        if char == "]", !isEscaped(index), linkStart != nil {
           let afterBracket = text.index(after: index)
-          if afterBracket < text.endIndex, text[afterBracket] == "(" {
+          if afterBracket == text.endIndex {
+            // The next chunk may begin with "(". Keep the bracketed text pending for one more
+            // append rather than briefly rendering it as plain text before it becomes a link.
+            break scan
+          } else if text[afterBracket] == "(" {
             if let closeParen = text[afterBracket...].firstIndex(of: ")") {
               // Complete "[text](url)" — resolved.
               linkStart = nil
@@ -229,5 +253,11 @@ public struct StreamingMarkdownBuffer: Sendable {
     ].compactMap(\.self)
 
     return pendingPositions.min()
+  }
+}
+
+extension Character {
+  fileprivate var isLetterOrNumber: Bool {
+    isLetter || isNumber
   }
 }

@@ -9,23 +9,10 @@ import Foundation
 // time has elapsed, so no per-frame mutation is needed: TextFragment's TimelineView just calls it
 // with the current date each tick.
 //
-// `revealCeiling` (target + fadeWindow) — not the raw target — is what `currentGlyphCount` is
-// capped at. RevealTextRenderer's per-glyph progress is `(revealedGlyphCount - clusterStart) /
-// fadeWindow`: for a glyph near the end of short content, satisfying that requires
-// `revealedGlyphCount` to reach a bit past the content's actual length, not just up to it. Capping
-// at the raw target — as an earlier version of this code did — left trailing glyphs permanently
-// stuck below full opacity for any content shorter than fadeWindow.
-//
-// Padding the *clock's* ceiling like this (rather than clamping the *renderer's* fade window to
-// the target, as that earlier version also tried) matters for a second reason: it keeps
-// RevealTextRenderer's progress a function of `(clusterStart, revealedGlyphCount, fadeWindow)`
-// only — never of a "total" that can grow as more content streams in. A clamp keyed to a mutable
-// total is exactly what caused a real regression: an early glyph that had already reached full
-// opacity under a small total would silently drop back below full opacity the moment more content
-// extended that total, because the clamp's denominator grew retroactively for a `clusterStart` that
-// never moved. `revealCeiling` only grows monotonically with the target, and `revealedGlyphCount`
-// only grows monotonically per checkpoint, so a glyph's progress — a pure function of the two,
-// with clusterStart fixed once assigned — can never regress once it reaches full opacity.
+// The active wave runs to `target + fadeWindow` so trailing glyphs can reach full opacity.
+// `settledGlyphCount` separately records the real content frontier that is already fully visible.
+// When another chunk arrives after catch-up, the wave restarts at that real frontier rather than
+// carrying the padded clock value forward and accidentally pre-revealing the new chunk.
 
 struct RevealState: Equatable {
   private(set) var anchorGlyphCount: Double = 0
@@ -33,6 +20,7 @@ struct RevealState: Equatable {
   private(set) var rate: Double = 0
   private(set) var targetGlyphCount: Int = 0
   private(set) var revealCeiling: Double = 0
+  private(set) var settledGlyphCount: Int = 0
 
   /// The revealed glyph count at `date`, given the current checkpoint.
   func currentGlyphCount(at date: Date) -> Double {
@@ -48,6 +36,13 @@ struct RevealState: Equatable {
   /// needed right now.
   var isCaughtUp: Bool {
     anchorGlyphCount >= revealCeiling
+  }
+
+  /// The wall-clock time remaining until the current checkpoint reaches its ceiling.
+  func remainingDuration(at date: Date) -> TimeInterval {
+    let remaining = max(0, revealCeiling - currentGlyphCount(at: date))
+    guard remaining > 0, rate.isFinite, rate > 0 else { return 0 }
+    return remaining / rate
   }
 
   /// Updates state in response to a content change, given how the content changed relative to
@@ -78,6 +73,10 @@ struct RevealState: Equatable {
   /// remaining backlog resolves almost immediately rather than continuing at the nominal pace.
   /// Call when streaming ends — never when reveal is merely being turned off (see `snapToFull`).
   mutating func fastFinish(configuration: RevealAnimation, now: Date) {
+    guard configuration.streamEndCatchUpDuration > 0 else {
+      complete()
+      return
+    }
     recheckpoint(
       target: targetGlyphCount, isStreamEnding: true, configuration: configuration, now: now
     )
@@ -87,16 +86,43 @@ struct RevealState: Equatable {
   /// for a reason unrelated to the stream ending (Reduce Motion, `isEnabled == false`, or this
   /// fragment no longer being the active one) — see `fastFinish` for the stream-ending case.
   mutating func snapToFull() {
-    anchorGlyphCount = revealCeiling
+    complete()
+  }
+
+  /// Marks the current reveal checkpoint as fully settled.
+  mutating func complete() {
+    settledGlyphCount = targetGlyphCount
+    anchorGlyphCount = Double(targetGlyphCount)
     anchorDate = .distantPast
     rate = 0
+    revealCeiling = Double(targetGlyphCount)
   }
 
   private mutating func recheckpoint(
     target: Int, isStreamEnding: Bool, configuration: RevealAnimation, now: Date
   ) {
-    let current = currentGlyphCount(at: now)
-    let newCeiling = Double(target) + configuration.fadeWindow
+    let interpolatedCurrent = currentGlyphCount(at: now)
+    let fadeWindow = max(0, configuration.fadeWindow)
+    let previousTarget = targetGlyphCount
+    let previousWaveCaughtUp = interpolatedCurrent >= revealCeiling
+    let current: Double
+
+    if previousWaveCaughtUp {
+      settledGlyphCount = max(settledGlyphCount, previousTarget)
+      current = Double(previousTarget)
+    } else {
+      let newlySettled = Int(max(0, interpolatedCurrent - fadeWindow).rounded(.down))
+      settledGlyphCount = max(settledGlyphCount, min(target, newlySettled))
+      current = interpolatedCurrent
+    }
+
+    if settledGlyphCount >= target {
+      targetGlyphCount = target
+      complete()
+      return
+    }
+
+    let newCeiling = Double(target) + fadeWindow
     let backlog = max(0, newCeiling - current)
 
     rate = RevealClock.effectiveRate(

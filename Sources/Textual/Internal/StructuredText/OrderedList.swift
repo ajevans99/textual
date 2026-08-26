@@ -12,6 +12,7 @@ extension StructuredText {
     @Environment(\.textEnvironment) private var textEnvironment
     @Environment(\.textStreamingEnabled) private var textStreamingEnabled
     @Environment(\.revealAnimation) private var revealAnimation
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     @State private var markerWidth: CGFloat?
 
@@ -42,7 +43,8 @@ extension StructuredText {
           )
           .environment(\.textStreamingEnabled, isActive)
           .animation(
-            isActive ? revealAnimation.heightAnimation : nil,
+            isActive && revealAnimation.isEnabled && !accessibilityReduceMotion
+              ? revealAnimation.heightAnimation : nil,
             value: itemContent.characters.count
           )
         }

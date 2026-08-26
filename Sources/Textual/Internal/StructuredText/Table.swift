@@ -59,7 +59,8 @@ extension StructuredText {
               // Only the bottom-right cell may still be growing — narrow textStreamingEnabled
               // the same way BlockContent does, so every other cell (including earlier cells in
               // this same row) settles immediately instead of inheriting "active" uniformly.
-              let isActive = textStreamingEnabled && isLastRow && columnIndex == columnRuns.indices.last
+              let isActive =
+                textStreamingEnabled && isLastRow && columnIndex == columnRuns.indices.last
 
               TableCell(cellContent, row: rowIndex, column: columnIndex)
                 .environment(\.textStreamingEnabled, isActive)

@@ -44,12 +44,15 @@ import SwiftUI
 struct TextFragment<Content: AttributedStringProtocol>: View {
   @Environment(\.textEnvironment) private var textEnvironment
   @Environment(\.textStreamingEnabled) private var textStreamingEnabled
+  @Environment(\.textStreamingSessionActive) private var textStreamingSessionActive
   @Environment(\.revealAnimation) private var revealAnimation
   @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
   @State private var textBuilder: TextBuilder?
   @State private var revealState = RevealState()
   @State private var hasSeenInitialContent = false
+  @State private var streamWasActive = false
+  @State private var isFinishingReveal = false
 
   private let content: Content
 
@@ -67,16 +70,24 @@ struct TextFragment<Content: AttributedStringProtocol>: View {
         self.textBuilder = TextBuilder(newValue, environment: textEnvironment)
         updateRevealState(from: oldValue, to: newValue)
       }
-      .onChange(of: shouldReveal) { wasRevealing, isRevealing in
-        guard wasRevealing, !isRevealing else { return }
-        if textStreamingEnabled {
-          // Streaming is still nominally active — reveal turned off for another reason (Reduce
-          // Motion, isEnabled == false). Snap instantly; no animated catch-up.
-          revealState.snapToFull()
-        } else {
-          // Streaming actually ended (app finished, or this fragment is no longer the growing
-          // one) — fast-finish any remaining backlog rather than continuing at the nominal pace.
-          revealState.fastFinish(configuration: revealAnimation, now: Date())
+      .onChange(of: textStreamingEnabled, initial: true) { oldValue, newValue in
+        updateStreamingState(wasStreaming: oldValue, isStreaming: newValue)
+      }
+      .onChange(of: shouldAnimateReveal) { _, isEnabled in
+        guard !isEnabled else { return }
+        revealState.snapToFull()
+        isFinishingReveal = false
+      }
+      .task(id: revealState.anchorDate) {
+        guard isActivelyRevealing else { return }
+        let remainingDuration = revealState.remainingDuration(at: Date())
+        if remainingDuration > 0 {
+          try? await Task.sleep(for: .seconds(remainingDuration))
+          guard !Task.isCancelled else { return }
+        }
+        revealState.complete()
+        if !textStreamingEnabled {
+          isFinishingReveal = false
         }
       }
       .modifier(TextSelectionBackground())
@@ -86,38 +97,36 @@ struct TextFragment<Content: AttributedStringProtocol>: View {
       // an ancestor TextSelectionInteraction's shared selection collection skips it. Applied
       // after the modifiers above, which still need the real, untransformed layout.
       .transformPreference(Text.LayoutKey.self) { value in
-        if shouldReveal {
+        if isActivelyRevealing {
           value = []
         }
       }
   }
 
-  private var shouldReveal: Bool {
-    textStreamingEnabled && revealAnimation.isEnabled && !accessibilityReduceMotion
+  private var shouldAnimateReveal: Bool {
+    revealAnimation.isEnabled && !accessibilityReduceMotion
+  }
+
+  private var shouldRenderReveal: Bool {
+    shouldAnimateReveal && (textStreamingEnabled || streamWasActive || isFinishingReveal)
+  }
+
+  private var isActivelyRevealing: Bool {
+    shouldRenderReveal && !revealState.isCaughtUp
   }
 
   @ViewBuilder
   private var renderedText: some View {
-    if shouldReveal, !revealState.isCaughtUp {
+    if isActivelyRevealing {
       TimelineView(.animation) { timeline in
         text.textRenderer(
           RevealTextRenderer(
             revealedGlyphCount: revealState.currentGlyphCount(at: timeline.date),
-            configuration: revealAnimation
+            configuration: revealAnimation,
+            settledGlyphCount: revealState.settledGlyphCount
           )
         )
       }
-    } else if shouldReveal {
-      // Streaming but caught up right now — keep the renderer attached (a new burst may arrive
-      // at any moment) without paying for a ticking TimelineView while there's nothing to drain.
-      // Use currentGlyphCount (the checkpoint's ceiling), not just the raw target — the ceiling
-      // pads past the target by fadeWindow so trailing glyphs actually reach full opacity here.
-      text.textRenderer(
-        RevealTextRenderer(
-          revealedGlyphCount: revealState.currentGlyphCount(at: Date()),
-          configuration: revealAnimation
-        )
-      )
     } else {
       text
     }
@@ -147,12 +156,48 @@ struct TextFragment<Content: AttributedStringProtocol>: View {
 
     revealState.apply(change, configuration: revealAnimation, now: now)
 
-    if !textStreamingEnabled {
-      // Not currently streaming — nothing should be mid-fade. Snap immediately so state stays
-      // accurate for whenever streaming might turn on later, with no visible effect now (the
-      // renderer isn't attached while `shouldReveal` is false regardless).
+    guard shouldAnimateReveal else {
       revealState.snapToFull()
+      isFinishingReveal = false
+      return
     }
+
+    if !textStreamingEnabled {
+      if textStreamingSessionActive {
+        // This fragment is no longer the stream's active leaf. Settle it immediately; the
+        // enclosing stream is still active and only its new last fragment should keep revealing.
+        revealState.snapToFull()
+        isFinishingReveal = false
+      } else if shouldAnimateReveal && (streamWasActive || isFinishingReveal) {
+        // Content and stream-state updates may arrive in either order in the same SwiftUI update.
+        // Re-applying fast-finish here makes the final flushed content part of the same bounded,
+        // deterministic catch-up regardless of callback ordering.
+        revealState.fastFinish(configuration: revealAnimation, now: now)
+        isFinishingReveal = !revealState.isCaughtUp
+      } else {
+        revealState.snapToFull()
+        isFinishingReveal = false
+      }
+    }
+  }
+
+  private func updateStreamingState(wasStreaming: Bool, isStreaming: Bool) {
+    streamWasActive = isStreaming
+
+    guard wasStreaming, !isStreaming else { return }
+    guard !textStreamingSessionActive else {
+      revealState.snapToFull()
+      isFinishingReveal = false
+      return
+    }
+    guard shouldAnimateReveal else {
+      revealState.snapToFull()
+      isFinishingReveal = false
+      return
+    }
+
+    revealState.fastFinish(configuration: revealAnimation, now: Date())
+    isFinishingReveal = !revealState.isCaughtUp
   }
 }
 

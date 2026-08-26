@@ -60,6 +60,32 @@ struct StreamingMarkdownBufferTests {
     #expect(buffer.append("Use [brackets] like this.") == "Use [brackets] like this.")
   }
 
+  @Test func withholdsBracketedTextWhenLinkParenStartsNextChunk() {
+    var buffer = StreamingMarkdownBuffer()
+
+    #expect(buffer.append("See [docs]") == "See ")
+    #expect(buffer.append("(https://example.com)") == "See [docs](https://example.com)")
+  }
+
+  @Test func escapedDelimitersAreRenderedImmediately() {
+    var buffer = StreamingMarkdownBuffer()
+
+    #expect(buffer.append(#"Use \* and \[ literally."#) == #"Use \* and \[ literally."#)
+  }
+
+  @Test func intrawordUnderscoresAreRenderedImmediately() {
+    var buffer = StreamingMarkdownBuffer()
+
+    #expect(buffer.append("Use snake_case identifiers.") == "Use snake_case identifiers.")
+  }
+
+  @Test func intrawordUnderscoresRemainVisibleAcrossChunkBoundaries() {
+    var buffer = StreamingMarkdownBuffer()
+
+    #expect(buffer.append("Use snake_") == "Use snake")
+    #expect(buffer.append("case identifiers.") == "Use snake_case identifiers.")
+  }
+
   @Test func multipleConstructsResolveInOrder() {
     var buffer = StreamingMarkdownBuffer()
 

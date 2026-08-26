@@ -2,8 +2,11 @@ import SwiftUI
 import Textual
 
 struct RevealTextAnimationDemo: View {
+  @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+
   @State private var visibleMarkdown = ""
   @State private var isStreaming = false
+  @State private var isFollowingLatest = true
   @State private var streamTask: Task<Void, Never>?
   @State private var markdownBuffer = StreamingMarkdownBuffer()
 
@@ -79,8 +82,28 @@ struct RevealTextAnimationDemo: View {
           }
         }
         .onChange(of: visibleMarkdown) {
-          withAnimation(.easeOut(duration: 0.2)) {
+          guard isFollowingLatest else { return }
+          if accessibilityReduceMotion {
             proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+          } else {
+            withAnimation(.easeOut(duration: 0.2)) {
+              proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+            }
+          }
+        }
+        .onScrollPhaseChange { _, phase in
+          if isStreaming, phase == .interacting {
+            isFollowingLatest = false
+          }
+        }
+        .overlay(alignment: .bottomTrailing) {
+          if isStreaming, !isFollowingLatest {
+            Button("Follow Latest") {
+              isFollowingLatest = true
+              proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+            }
+            .buttonStyle(.bordered)
+            .padding()
           }
         }
       }
@@ -108,6 +131,7 @@ struct RevealTextAnimationDemo: View {
     markdownBuffer = StreamingMarkdownBuffer()
     visibleMarkdown = ""
     isStreaming = true
+    isFollowingLatest = true
 
     streamTask = Task {
       for chunk in Self.simulatedServerChunks(of: content) {
