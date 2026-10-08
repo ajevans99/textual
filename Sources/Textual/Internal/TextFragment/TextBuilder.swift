@@ -64,9 +64,25 @@ extension Text {
     attachmentSizes: [AttachmentKey: CGSize],
     in environment: TextEnvironmentValues
   ) {
-    let textValues = attributedString.runs.map { run in
-      var text: Text
+    var textValues: [Text] = []
+    // Adjacent plain runs sharing a link are merged into one Text so long, richly formatted
+    // content doesn't produce one concatenation per attribute run.
+    var pendingRange: Range<AttributedString.Index>?
+    var pendingLink: URL?
 
+    func flushPending() {
+      guard let range = pendingRange else { return }
+      var text = Text(AttributedString(attributedString[range]))
+      // Add link attribute for TextLinkInteraction
+      if let pendingLink {
+        text = text.customAttribute(LinkAttribute(pendingLink))
+      }
+      textValues.append(text)
+      pendingRange = nil
+      pendingLink = nil
+    }
+
+    for run in attributedString.runs {
       var runEnvironment = environment
       runEnvironment.font = run.font ?? environment.font
 
@@ -75,8 +91,10 @@ extension Text {
       }
 
       if let key, let size = attachmentSizes[key] {
+        flushPending()
+
         // Create placeholder
-        text = Text(placeholderSize: size)
+        var text = Text(placeholderSize: size)
           .baselineOffset(key.attachment.baselineOffset(in: runEnvironment))
           .customAttribute(
             AttachmentAttribute(
@@ -84,20 +102,35 @@ extension Text {
               presentationIntent: run.presentationIntent
             )
           )
+        // Add link attribute for TextLinkInteraction
+        if let link = run.link {
+          text = text.customAttribute(LinkAttribute(link))
+        }
+        textValues.append(text)
+      } else if let range = pendingRange, pendingLink == run.link {
+        pendingRange = range.lowerBound..<run.range.upperBound
       } else {
-        text = Text(AttributedString(attributedString[run.range]))
+        flushPending()
+        pendingRange = run.range
+        pendingLink = run.link
       }
-
-      // Add link attribute for TextLinkInteraction
-      if let link = run.link {
-        text = text.customAttribute(LinkAttribute(link))
-      }
-
-      return text
     }
+    flushPending()
 
-    self = textValues.reduce(Text(verbatim: "")) { partialResult, text in
-      partialResult + text
+    self = Text(concatenating: textValues[...])
+  }
+
+  /// Concatenates as a balanced tree; SwiftUI resolves `Text + Text` recursively, so a linear
+  /// chain over many fragments overflows the main thread's stack.
+  private init(concatenating texts: ArraySlice<Text>) {
+    switch texts.count {
+    case 0:
+      self.init(verbatim: "")
+    case 1:
+      self = texts[texts.startIndex]
+    default:
+      let middle = texts.startIndex + texts.count / 2
+      self = Text(concatenating: texts[..<middle]) + Text(concatenating: texts[middle...])
     }
   }
 
